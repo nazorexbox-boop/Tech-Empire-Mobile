@@ -1,0 +1,97 @@
+name: Build Tech Empire Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Ensure Arabic font exists
+        run: |
+          mkdir -p assets/fonts
+          if [ ! -s assets/fonts/Tajawal-Bold.ttf ]; then
+            echo "Downloading Tajawal-Bold Arabic font..."
+            curl -fSL "https://raw.githubusercontent.com/google/fonts/main/ofl/tajawal/Tajawal-Bold.ttf" \
+              -o assets/fonts/Tajawal-Bold.ttf || true
+          fi
+          if [ ! -s assets/fonts/Tajawal-Bold.ttf ] || [ $(wc -c < assets/fonts/Tajawal-Bold.ttf) -lt 10000 ]; then
+            echo "Falling back to Noto Sans Arabic from apt..."
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq fonts-noto-core
+            FONT_SRC=$(find /usr/share/fonts -name "NotoSansArabic*Bold*.ttf" -o -name "NotoSansArabic*Regular*.ttf" | head -n 1)
+            cp "$FONT_SRC" assets/fonts/Tajawal-Bold.ttf
+          fi
+          ls -lh assets/fonts/Tajawal-Bold.ttf
+
+      - name: Install Godot 4.4.1 and Android Export Templates
+        run: |
+          GODOT_VER="4.4.1"
+          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VER}-stable/Godot_v${GODOT_VER}-stable_linux.x86_64.zip"
+          unzip -q "Godot_v${GODOT_VER}-stable_linux.x86_64.zip"
+          chmod +x "Godot_v${GODOT_VER}-stable_linux.x86_64"
+          sudo mv "Godot_v${GODOT_VER}-stable_linux.x86_64" /usr/local/bin/godot
+          rm -f "Godot_v${GODOT_VER}-stable_linux.x86_64.zip"
+
+          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VER}-stable/Godot_v${GODOT_VER}-stable_export_templates.tpz"
+          mkdir -p "${HOME}/.local/share/godot/export_templates/${GODOT_VER}.stable"
+          unzip -q "Godot_v${GODOT_VER}-stable_export_templates.tpz" -d /tmp/godot_templates
+          mv /tmp/godot_templates/templates/* "${HOME}/.local/share/godot/export_templates/${GODOT_VER}.stable/"
+          rm -rf /tmp/godot_templates "Godot_v${GODOT_VER}-stable_export_templates.tpz"
+
+      - name: Generate Debug Keystore and Configure Godot Editor Settings
+        run: |
+          KEYSTORE_PATH="${GITHUB_WORKSPACE}/debug.keystore"
+          keytool -genkeypair -v \
+            -keystore "${KEYSTORE_PATH}" \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=TechEmpire,C=IQ"
+
+          SDK_PATH="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "Using Android SDK: ${SDK_PATH}"
+          echo "Using Java SDK: ${JAVA_HOME}"
+          ls "${SDK_PATH}/build-tools"
+
+          mkdir -p "${HOME}/.config/godot"
+          cat <<EOF > "${HOME}/.config/godot/editor_settings-4.4.tres"
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "${JAVA_HOME}"
+          export/android/android_sdk_path = "${SDK_PATH}"
+          export/android/debug_keystore = "${KEYSTORE_PATH}"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+          cp "${HOME}/.config/godot/editor_settings-4.4.tres" "${HOME}/.config/godot/editor_settings-4.tres"
+
+      - name: Import Project and Export Android APK
+        run: |
+          mkdir -p build
+          godot --headless --path . --import
+          godot --headless --verbose --path . --export-debug "Android" build/TechEmpire-v0.1.apk
+          ls -lh build/TechEmpire-v0.1.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TechEmpire-v0.1-APK
+          path: build/TechEmpire-v0.1.apk
+          retention-days: 30
